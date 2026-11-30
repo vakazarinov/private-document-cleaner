@@ -24,13 +24,24 @@ if(!ended)throw Error('JPEG: неверное завершение');return {cou
 }
 return {count:0,bytes:b};
 }
+
+function signalScore(counts, explicit=false){
+const kinds=counts.filter(x=>x>0).length;
+return Math.min(100,(explicit?75:0)+Math.min(25,kinds*5));
+}
+function textSignals(text){
+const patterns=[/\u200B/gu,/\u2060/gu,/\uFEFF/gu];
+const counts=patterns.map(r=>(text.match(r)||[]).length);
+return {counts,score:signalScore(counts),explicit:false};
+}
+
 function normalizedText(s){return s.replace(/[\u200B\u2060\uFEFF\u00AD]/gu,'').replace(/[\u2000-\u200A\u202F\u205F\u3000]/gu,' ')}
 
 async function office(buffer,mode,ext,profile='safe'){const bytes=new Uint8Array(buffer),d=new DataView(buffer);let e=-1;for(let i=bytes.length-22;i>=Math.max(0,bytes.length-65557);i--)if(d.getUint32(i,true)===0x06054b50&&i+22+d.getUint16(i+20,true)===bytes.length){e=i;break}if(e<0)throw Error('Некорректный ZIP');const n=d.getUint16(e+10,true),start=d.getUint32(e+16,true);if(n===65535||n>5000||d.getUint16(e+4,true)||d.getUint16(e+6,true)||d.getUint16(e+8,true)!==n||start+d.getUint32(e+12,true)!==e)throw Error('Неподдерживаемая структура ZIP');let p=start,entries=[],seen=new Set();for(let i=0;i<n;i++){if(p+46>e||d.getUint32(p,true)!==0x02014b50)throw Error('Некорректный каталог');const flags=d.getUint16(p+8,true),method=d.getUint16(p+10,true),cs=d.getUint32(p+20,true),size=d.getUint32(p+24,true),nl=d.getUint16(p+28,true),xl=d.getUint16(p+30,true),cl=d.getUint16(p+32,true),off=d.getUint32(p+42,true),end=p+46+nl+xl+cl;if(end>e||off+30>start||d.getUint32(off,true)!==0x04034b50||flags&1||cs===0xffffffff||size===0xffffffff||d.getUint16(p+34,true))throw Error('ZIP защищен или не поддерживается');const name=dec.decode(bytes.subarray(p+46,p+46+nl));if(seen.has(name))throw Error('Повторяющиеся части ZIP');seen.add(name);const pos=off+30+d.getUint16(off+26,true)+d.getUint16(off+28,true);if(pos+cs>start||d.getUint16(off+8,true)!==method)throw Error('Некорректная часть ZIP');entries.push({name,method,size,cs,flags,off,pos,central:bytes.slice(p,end),crc:d.getUint32(p+16,true)});p=end}
 if(p!==e||!seen.has('[Content_Types].xml')||!seen.has({docx:'word/document.xml',xlsx:'xl/workbook.xml',pptx:'ppt/presentation.xml'}[ext]))throw Error('Не является поддерживаемым Office-файлом');
 if(entries.some(x=>/(^|\/)_xmlsignatures\/|vbaProject\.bin$/i.test(x.name)))throw Error('Документы с подписью или макросами не обрабатываются');
-const targets=entries.filter(x=>['docProps/core.xml','docProps/app.xml'].includes(x.name));let total=0;const fields=[];
-for(const x of targets){const raw=await unpack(bytes.subarray(x.pos,x.pos+x.cs),x.method,x.size);if(crc(raw)!==x.crc)throw Error('Ошибка CRC');let xml=dec.decode(raw);if(/<!DOCTYPE|<!ENTITY/i.test(xml))throw Error('Неподдерживаемый XML');const re=x.name.endsWith('core.xml')?/<(dc:creator|cp:lastModifiedBy|dc:description|cp:keywords|dc:subject|cp:category)\b[^<>]*>([\s\S]*?)<\/\1\s*>/g:/<((?:[A-Za-z_][\w.-]*:)?(?:Application|Company|Manager))\b[^<>]*>([\s\S]*?)<\/\1\s*>/g;const before=xml;xml=xml.replace(re,(all,tag,value)=>{if(!value.trim())return all;total++;fields.push(tag);return mode==='clean'?all.slice(0,all.indexOf('>')+1)+'</'+tag+'>':all});if(mode==='clean'&&xml!==before)x.replacement=enc.encode(xml)}
+const targets=entries.filter(x=>['docProps/core.xml','docProps/app.xml'].includes(x.name));let total=0;const fields=[];let explicit=false;
+for(const x of targets){const raw=await unpack(bytes.subarray(x.pos,x.pos+x.cs),x.method,x.size);if(crc(raw)!==x.crc)throw Error('Ошибка CRC');let xml=dec.decode(raw);if(/<!DOCTYPE|<!ENTITY/i.test(xml))throw Error('Неподдерживаемый XML');const re=x.name.endsWith('core.xml')?/<(dc:creator|cp:lastModifiedBy|dc:description|cp:keywords|dc:subject|cp:category)\b[^<>]*>([\s\S]*?)<\/\1\s*>/g:/<((?:[A-Za-z_][\w.-]*:)?(?:Application|Company|Manager))\b[^<>]*>([\s\S]*?)<\/\1\s*>/g;const before=xml;xml=xml.replace(re,(all,tag,value)=>{if(!value.trim())return all;total++;fields.push(tag);if(/^(?:dc:creator|cp:lastModifiedBy|(?:[\w.-]+:)?Application)$/.test(tag)&&/^(?:ChatGPT|OpenAI|Claude|Anthropic|Google Gemini|Gemini|Microsoft Copilot)(?:\s|$)/i.test(value.trim()))explicit=true;return mode==='clean'?all.slice(0,all.indexOf('>')+1)+'</'+tag+'>':all});if(mode==='clean'&&xml!==before)x.replacement=enc.encode(xml)}
 const candidates=entries.filter(x=>/^(?:customXml\/|docProps\/custom\.xml$|(?:word|xl|ppt)\/webextensions\/)/i.test(x.name));
 const removed=new Set(profile==='extended'&&mode==='clean'?candidates.map(x=>x.name):[]);
 function attr(tag,key){const m=tag.match(new RegExp('\\b'+key+'\\s*=\\s*(["\\\'])(.*?)\\1'));return m?m[2].replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&apos;/g,"'"):null}
@@ -40,8 +51,8 @@ if(removed.size){
 for(const x of entries){if(removed.has(x.name))continue;if(x.name!=='[Content_Types].xml'&&!x.name.endsWith('.rels'))continue;const raw=await unpack(bytes.subarray(x.pos,x.pos+x.cs),x.method,x.size);if(crc(raw)!==x.crc)throw Error('Ошибка CRC');const before=dec.decode(raw);if(/<!DOCTYPE|<!ENTITY/i.test(before))throw Error('Неподдерживаемый XML');const re=x.name==='[Content_Types].xml'?/<(?:[\w.-]+:)?Override\b[^<>]*\/\s*>/g:/<(?:[\w.-]+:)?Relationship\b[^<>]*\/\s*>/g;const after=before.replace(re,tag=>{let target;if(x.name==='[Content_Types].xml'){target=attr(tag,'PartName');if(target)target=resolveTarget('_rels/.rels',target)}else{if((attr(tag,'TargetMode')||'').toLowerCase()==='external')return tag;target=resolveTarget(x.name,attr(tag,'Target'))}if(target&&removed.has(target)){pruned++;return ''}return tag});if(after!==before)x.replacement=enc.encode(after)}
 }
 
-let imageCount=0,textCount=0,skipped=0,expanded=0;
-if(profile==='extended'){
+let imageCount=0,textCount=0,skipped=0,expanded=0;const observed=[0,0,0];
+{
 for(const x of entries){
 if(removed.has(x.name))continue;
 const media=/^(?:word|xl|ppt)\/media\/.+\.(?:png|jpe?g)$/i.test(x.name);
@@ -49,17 +60,18 @@ const textPart=ext==='docx'?/^word\/(?:document|header\d+|footer\d+|footnotes|en
 if(!media&&!textPart)continue;
 if(x.size>8*1024*1024||expanded+x.size>64*1024*1024){skipped++;continue}expanded+=x.size;
 const raw=await unpack(bytes.subarray(x.pos,x.pos+x.cs),x.method,x.size);if(crc(raw)!==x.crc)throw Error('Ошибка CRC');
-if(media){try{const result=imagePrivacy(raw,x.name);imageCount+=result.count;if(mode==='clean'&&result.count)x.replacement=result.bytes}catch{skipped++}continue}
+if(media){try{const result=imagePrivacy(raw,x.name);imageCount+=result.count;if(mode==='clean'&&profile==='extended'&&result.count)x.replacement=result.bytes}catch{skipped++}continue}
 const before=dec.decode(raw);if(/<!DOCTYPE|<!ENTITY/i.test(before)){skipped++;continue}
 const re=ext==='docx'?/<w:t\b[^<>]*>([^<>]*)<\/w:t\s*>/g:ext==='pptx'?/<a:t\b[^<>]*>([^<>]*)<\/a:t\s*>/g:/<(?:[A-Za-z_][\w.-]*:)?t\b[^<>]*>([^<>]*)<\/(?:[A-Za-z_][\w.-]*:)?t\s*>/g;
-const transform=(v)=>{const next=normalizedText(v);if(next!==v)textCount+=Array.from(v).filter(c=>normalizedText(c)!==c).length;return next};
+const transform=(v)=>{const sig=textSignals(v);sig.counts.forEach((n,i)=>observed[i]+=n);const next=normalizedText(v);if(next!==v)textCount+=Array.from(v).filter(c=>normalizedText(c)!==c).length;return next};
 const after=before.replace(re,(all,v)=>{const next=transform(v);return all.slice(0,all.indexOf('>')+1)+next+all.slice(all.lastIndexOf('<'))});
-if(mode==='clean'&&after!==before)x.replacement=enc.encode(after);
+if(mode==='clean'&&profile==='extended'&&after!==before)x.replacement=enc.encode(after);
 }}
+const score=signalScore(observed,explicit);const signals={score,counts:observed,explicit,partial:skipped>0};
 const report='Режим: '+(profile==='extended'?'расширенный':'безопасный')+'\nЗаполненные стандартные свойства: '+total+(mode==='clean'?'. Очищены.':'.')+(fields.length?'\nПоля: '+fields.join(', '):'')+'\nДополнительные части: '+candidates.length+(removed.size?'. Удалено: '+removed.size+'; удалено ссылок и деклараций: '+pruned:'. Не изменены.')+'\nВстроенные изображения: '+imageCount+' удаляемых блоков метаданных (PNG, JPEG; EXIF JPEG сохранен для ориентации).\nТекстовые символы: '+textCount+'; пропущено частей: '+skipped+'.\nЗаголовок, AppVersion, формулы и стили не редактируются. Расширенный режим может нарушить связи с надстройками и пользовательскими данными.\nЭто не определение происхождения ИИ.';
-if(mode!=='clean')return {report};
-if(!total&&!removed.size&&!entries.some(x=>x.replacement))return {report,output:bytes.slice()};
+if(mode!=='clean')return {report,signals};
+if(!total&&!removed.size&&!entries.some(x=>x.replacement))return {report,signals,output:bytes.slice()};
 const sorted=[...entries].sort((a,b)=>a.off-b.off);if(sorted[0].off!==0)throw Error('ZIP с префиксом не поддерживается');const locals=[],centrals=[];let offset=0;
 for(let i=0;i<sorted.length;i++){const x=sorted[i],end=i+1<sorted.length?sorted[i+1].off:start;if(end<x.pos+x.cs)throw Error('Перекрытие частей ZIP');if(removed.has(x.name))continue;x.newOff=offset;let local;if(x.replacement){const b=x.replacement,head=bytes.slice(x.off,x.pos),v=new DataView(head.buffer),c=new DataView(x.central.buffer);const flags=x.flags&~8;v.setUint16(6,flags,true);v.setUint16(8,0,true);v.setUint32(14,crc(b),true);v.setUint32(18,b.length,true);v.setUint32(22,b.length,true);c.setUint16(8,flags,true);c.setUint16(10,0,true);c.setUint32(16,crc(b),true);c.setUint32(20,b.length,true);c.setUint32(24,b.length,true);local=join([head,b]);}else local=bytes.slice(x.off,end);locals.push(local);offset+=local.length;}
-let centralSize=0;for(const x of entries){if(removed.has(x.name))continue;new DataView(x.central.buffer).setUint32(42,x.newOff,true);centrals.push(x.central);centralSize+=x.central.length}const tail=bytes.slice(e),tv=new DataView(tail.buffer);tv.setUint16(8,centrals.length,true);tv.setUint16(10,centrals.length,true);tv.setUint32(12,centralSize,true);tv.setUint32(16,offset,true);return {report,output:join([...locals,...centrals,tail])}}
-self.onmessage=async({data:{buffer,name,mode,profile}})=>{try{const ext=name.split('.').pop().toLowerCase();let r;if(['docx','xlsx','pptx'].includes(ext))r=await office(buffer,mode,ext,profile);else{if(!['txt','md','csv'].includes(ext))throw Error('Формат не поддерживается');const text=dec.decode(buffer);if(text.includes('\0'))throw Error('Двоичный файл');const count=(text.match(marks)||[]).length;r={report:'Невидимые символы U+200B, U+2060, U+FEFF: '+count+'. Они могут быть легитимными.'};if(mode==='clean')r.output=enc.encode(text.replace(marks,''));}self.postMessage(r,r.output?[r.output.buffer]:[])}catch(e){self.postMessage({error:e.message})}finally{new Uint8Array(buffer).fill(0)}};
+let centralSize=0;for(const x of entries){if(removed.has(x.name))continue;new DataView(x.central.buffer).setUint32(42,x.newOff,true);centrals.push(x.central);centralSize+=x.central.length}const tail=bytes.slice(e),tv=new DataView(tail.buffer);tv.setUint16(8,centrals.length,true);tv.setUint16(10,centrals.length,true);tv.setUint32(12,centralSize,true);tv.setUint32(16,offset,true);return {report,signals,output:join([...locals,...centrals,tail])}}
+self.onmessage=async({data:{buffer,name,mode,profile}})=>{try{const ext=name.split('.').pop().toLowerCase();let r;if(['docx','xlsx','pptx'].includes(ext))r=await office(buffer,mode,ext,profile);else{if(!['txt','md','csv'].includes(ext))throw Error('Формат не поддерживается');const text=dec.decode(buffer);if(text.includes('\0'))throw Error('Двоичный файл');const count=(text.match(marks)||[]).length;r={signals:textSignals(text),report:'Невидимые символы U+200B, U+2060, U+FEFF: '+count+'. Они могут быть легитимными.'};if(mode==='clean')r.output=enc.encode(text.replace(marks,''));}self.postMessage(r,r.output?[r.output.buffer]:[])}catch(e){self.postMessage({error:e.message})}finally{new Uint8Array(buffer).fill(0)}};
