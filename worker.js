@@ -26,11 +26,10 @@ return {count:0,bytes:b};
 }
 
 function signalScore(counts, explicit=false){
-const kinds=counts.filter(x=>x>0).length;
-return Math.min(100,(explicit?75:0)+Math.min(25,kinds*5));
+return explicit?100:Math.min(100,counts.reduce((sum,n,i)=>sum+(n>0?(i===3?15:5):0),0));
 }
 function textSignals(text){
-const patterns=[/\u200B/gu,/\u2060/gu,/\uFEFF/gu];
+const patterns=[/\u200B/gu,/\u2060/gu,/\uFEFF/gu,/\u2014/gu];
 const counts=patterns.map(r=>(text.match(r)||[]).length);
 return {counts,score:signalScore(counts),explicit:false};
 }
@@ -51,7 +50,7 @@ if(removed.size){
 for(const x of entries){if(removed.has(x.name))continue;if(x.name!=='[Content_Types].xml'&&!x.name.endsWith('.rels'))continue;const raw=await unpack(bytes.subarray(x.pos,x.pos+x.cs),x.method,x.size);if(crc(raw)!==x.crc)throw Error('Ошибка CRC');const before=dec.decode(raw);if(/<!DOCTYPE|<!ENTITY/i.test(before))throw Error('Неподдерживаемый XML');const re=x.name==='[Content_Types].xml'?/<(?:[\w.-]+:)?Override\b[^<>]*\/\s*>/g:/<(?:[\w.-]+:)?Relationship\b[^<>]*\/\s*>/g;const after=before.replace(re,tag=>{let target;if(x.name==='[Content_Types].xml'){target=attr(tag,'PartName');if(target)target=resolveTarget('_rels/.rels',target)}else{if((attr(tag,'TargetMode')||'').toLowerCase()==='external')return tag;target=resolveTarget(x.name,attr(tag,'Target'))}if(target&&removed.has(target)){pruned++;return ''}return tag});if(after!==before)x.replacement=enc.encode(after)}
 }
 
-let imageCount=0,textCount=0,skipped=0,expanded=0;const observed=[0,0,0];
+let imageCount=0,textCount=0,skipped=0,expanded=0;const observed=[0,0,0,0];
 {
 for(const x of entries){
 if(removed.has(x.name))continue;
