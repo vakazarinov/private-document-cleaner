@@ -39,8 +39,18 @@ const GROUPS=[
 ['Зарезервированные невидимые символы',/[\u2061-\u2065\u206A-\u206F\uFFF0-\uFFF8\u{E0000}\u{E0080}-\u{E00FF}\u{E01F0}-\u{E0FFF}]/gu],
 ['Некодовые символы',/[\uFDD0-\uFDEF\uFFFE\uFFFF\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]/gu],
 ['Полноширинные латинские символы',/[\uFF21-\uFF3A\uFF41-\uFF5A]/gu]];
-function unicodeDetails(text){const result={};for(const [name,re] of GROUPS){let count=0;const codes=new Set();for(const m of text.matchAll(re)){count++;if(codes.size<12)codes.add('U+'+m[0].codePointAt(0).toString(16).toUpperCase().padStart(4,'0'));}if(count)result[name]={count,codes:[...codes]};}
-let count=0;const examples=[];for(const m of text.matchAll(/[\p{L}\p{M}]{2,}/gu))if(/\p{Script=Cyrillic}/u.test(m[0])&&/\p{Script=Latin}/u.test(m[0])){count++;if(examples.length<8)examples.push(m[0].slice(0,80));}if(count)result['Смешение латиницы и кириллицы']={count,codes:[],examples};return result;}
+function unicodeDetails(text,checkMixed=true){const result={};for(const [name,re] of GROUPS){let count=0;const codes=new Set();for(const m of text.matchAll(re)){count++;if(codes.size<12)codes.add('U+'+m[0].codePointAt(0).toString(16).toUpperCase().padStart(4,'0'));}if(count)result[name]={count,codes:[...codes]};}
+if(checkMixed)mergeUnicode(result,mixedScriptDetails(text));return result;}
+const MIXED_SCRIPT='Смешение латиницы и кириллицы';
+function mixedScriptDetails(text){
+let count=0;const examples=[],seen=new Set();
+for(const m of text.matchAll(/[\p{L}\p{M}]{2,}/gu)){
+if(!/\p{Script=Cyrillic}/u.test(m[0])||!/\p{Script=Latin}/u.test(m[0]))continue;
+count++;if(examples.length>=8)continue;
+const example=m[0].slice(0,80);if(!seen.has(example)){seen.add(example);examples.push(example);}
+}
+return count?{[MIXED_SCRIPT]:{count,codes:[],examples}}:{};
+}
 function mergeUnicode(dst,src){for(const [name,v] of Object.entries(src)){const prev=dst[name]||{count:0,codes:[],examples:[]};prev.count+=v.count;prev.codes=[...new Set([...prev.codes,...v.codes])].slice(0,12);prev.examples=[...prev.examples,...(v.examples||[])].slice(0,8);dst[name]=prev;}}
 function lexWords(s){return s.toLowerCase().match(/[\p{L}\p{N}]+(?:[-’'][\p{L}\p{N}]+)*/gu)||[];}
 function movingTTR(words){const n=words.length,k=Math.min(n,50);if(!k)return null;const counts=new Map();for(let i=0;i<k;i++)counts.set(words[i],(counts.get(words[i])||0)+1);let sum=counts.size/k;for(let i=k;i<n;i++){const old=words[i-k],c=counts.get(old)-1;if(c)counts.set(old,c);else counts.delete(old);const next=words[i];counts.set(next,(counts.get(next)||0)+1);sum+=counts.size/k;}return sum/(n-k+1);}
@@ -69,6 +79,15 @@ if(ext==='docx'){if(name!=='word/document.xml')return '';block=/<w:p\b[^>]*>[\s\
 else if(ext==='pptx'){if(!/^ppt\/slides\/slide\d+\.xml$/.test(name))return '';block=/<a:p\b[^>]*>[\s\S]*?<\/a:p\s*>/g;run=/<a:t\b[^>]*>([^<>]*)<\/a:t\s*>/g;}
 else{block=/<(?:[\w.-]+:)?(?:si|is)\b[^>]*>[\s\S]*?<\/(?:[\w.-]+:)?(?:si|is)\s*>/g;run=/<(?:[\w.-]+:)?t\b[^>]*>([^<>]*)<\/(?:[\w.-]+:)?t\s*>/g;}
 const paragraphs=[];let chars=0;for(const m of xml.matchAll(block)){const p=[...m[0].matchAll(run)].map(x=>decodeXmlText(x[1])).join('');if(p){paragraphs.push(p);chars+=p.length+1;if(chars>DIAG_LIMIT)break;}}return paragraphs.join('\n');}
+
+// Join adjacent formatted text runs for mixed-script checks, but never join separate paragraphs/cells or explicit breaks.
+function officeMixedDetails(xml,ext){
+const token=ext==='docx'?/<w:t\b[^<>]*>([^<>]*)<\/w:t\s*>|<\/?w:(?:p|tab|ptab|br|cr|noBreakHyphen|softHyphen|drawing|object|sym)\b[^<>]*>/g:ext==='pptx'?/<a:t\b[^<>]*>([^<>]*)<\/a:t\s*>|<\/?a:(?:p|br|tab)\b[^<>]*>/g:/<(?:[\w.-]+:)?t\b[^<>]*>([^<>]*)<\/(?:[\w.-]+:)?t\s*>|<\/?(?:[\w.-]+:)?(?:si|is|c|rPh)\b[^<>]*>/g;
+const result={};let runs=[];
+function flush(){if(runs.length){mergeUnicode(result,mixedScriptDetails(runs.join('')));runs=[];}}
+for(const m of xml.matchAll(token)){if(m[1]!==undefined)runs.push(decodeXmlText(m[1]));else flush();}
+flush();return result;
+}
 function fullTextDiagnostics(text){return {unicode:unicodeDetails(text),style:styleAnalysis(text)};}
 
 function signalScore(counts, explicit=false){
@@ -110,7 +129,8 @@ if(media){try{const result=imagePrivacy(raw,x.name);imageCount+=result.count;if(
 const before=dec.decode(raw);if(/<!DOCTYPE|<!ENTITY/i.test(before)){skipped++;continue}
 const re=ext==='docx'?/<w:t\b[^<>]*>([^<>]*)<\/w:t\s*>/g:ext==='pptx'?/<a:t\b[^<>]*>([^<>]*)<\/a:t\s*>/g:/<(?:[A-Za-z_][\w.-]*:)?t\b[^<>]*>([^<>]*)<\/(?:[A-Za-z_][\w.-]*:)?t\s*>/g;
 const fragment=extractProse(before,ext,x.name);if(fragment){const available=DIAG_LIMIT+1-prose.length;if(available>0)prose+=fragment.slice(0,available)+'\n';if(prose.length>DIAG_LIMIT||fragment.length>available)prosePartial=true;}
-const transform=(v)=>{const decoded=decodeXmlText(v);mergeUnicode(unicode,unicodeDetails(decoded));const sig=textSignals(decoded);sig.counts.forEach((n,i)=>observed[i]+=n);const next=replaceDash(profile==='extended'?normalizedText(v):v);if(next!==v)textCount++;return next};
+mergeUnicode(unicode,officeMixedDetails(before,ext));
+const transform=(v)=>{const decoded=decodeXmlText(v);mergeUnicode(unicode,unicodeDetails(decoded,false));const sig=textSignals(decoded);sig.counts.forEach((n,i)=>observed[i]+=n);const next=replaceDash(profile==='extended'?normalizedText(v):v);if(next!==v)textCount++;return next};
 const after=before.replace(re,(all,v)=>{const next=transform(v);return all.slice(0,all.indexOf('>')+1)+next+all.slice(all.lastIndexOf('<'))});
 if(mode==='clean'&&after!==before)x.replacement=enc.encode(after);
 }}
